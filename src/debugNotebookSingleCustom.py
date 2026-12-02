@@ -289,8 +289,8 @@ orig_stdout = sys.stdout
 explanation = {}
 Z, C = getLimeExplainer.local_predict_improved(grid, 0.5, 100, neighborsDict, 1.8, predA, predB, 
                                                X_aug, True, xx, yy, getColorForTrainingPoint, 
-                                               [511, 510, 509, 508, 507, 506, 505], 
-                                                [0, 1],
+                                               [835], 
+                                                [3, 1],
                                                 explanation_out=explanation
                                                )
 end_time = time.perf_counter()
@@ -304,7 +304,7 @@ metrics_train = getLimeExplainer.evaluate_local_explanation(explanation, X_train
 metrics_test = getLimeExplainer.evaluate_local_explanation(explanation, X_test_eval, true_difference(X_test_eval))
 
 with open(performancefile, 'a') as performanceFile:
-    performanceFile.write(' '.join(['dataset', 'n_lines', 'n_params', 'accuracy', 'precision_macro', 'recall_macro'
+    performanceFile.write(' '.join(['dataset', 'n_lines', 'n_params', 'accuracy', 'precision_macro', 'recall_macro',
                                     'n_local_models', 'n_lr_models', 'n_points_total', 'n_points_covered', 'n_evaluations', 
                                     'correct', 'wrong']) + '\n')
     performanceFile.write(' '.join(['TRAIN', str(metrics_train['n_lines']), str(metrics_train['n_params']),
