@@ -165,7 +165,7 @@ random_state = 0
 gp_kwargs = {'ngen': 2, 'population_size': 20, 'max_steps': 1}
 globaldata = getglobal(train, classname = 'difference', npoints = 1, populationsize=1000, method = clusterbasedinstances, random_state = random_state, discrete = discrete, continuous=continuous, modelA=modelA, modelB=modelB, t=t, gp_kwargs=gp_kwargs)
 ## Running example plots
-performancefile = 'docout/sections/localtoglobal/resultsSingleCustom/FromLocalToGlobalrunning.txt'
+performancefile = 'docout/sections/localtoglobal/resultsSingleCustom/SingleCustomScores.txt'
 data = 'running1'
 train, cols = loaddata(data)
 modelA = pickle.load(open('blackboxes/'+data+'A.sav', 'rb'))
@@ -286,21 +286,51 @@ print(bcolors.OKBLUE + "Starting local predictions on grid")
 start_time = time.perf_counter()
 print("Time before predictions: " + str(start_time))
 orig_stdout = sys.stdout
-f = open(f'docout/sections/localtoglobal/resultsSingleCustom/out_{datetime.now().strftime("%Y-%m-%d %H%M%S")}.txt', 'w+')
-sys.stdout = f
+explanation = {}
 Z, C = getLimeExplainer.local_predict_improved(grid, 0.5, 100, neighborsDict, 1.8, predA, predB, 
                                                X_aug, True, xx, yy, getColorForTrainingPoint, 
-                                               [619, 625, 759, 755, 845, 982, 
-                                                523, 658, 747, 792,
-                                                608, 698, 743,
-                                                511, 556, 600, 645, 690, 734, 779, 824,
-                                                822, 777, 731, 686, 641, 596, 550, 505,
-                                                812, 767, 722,  633, 588, 543, 498], 
-                                                [1, 3]
+                                               [511, 510, 509, 508, 507, 506, 505], 
+                                                [0, 1],
+                                                explanation_out=explanation
                                                )
-sys.stdout = orig_stdout
-f.close()
 end_time = time.perf_counter()
+
+def true_difference(X):
+    return modelA.predict(X) * 2 + modelB.predict(X)
+
+X_train_eval = train[['x1', 'x2']].values
+X_test_eval = test[['x1', 'x2']].values
+metrics_train = getLimeExplainer.evaluate_local_explanation(explanation, X_train_eval, true_difference(X_train_eval))
+metrics_test = getLimeExplainer.evaluate_local_explanation(explanation, X_test_eval, true_difference(X_test_eval))
+
+with open(performancefile, 'a') as performanceFile:
+    performanceFile.write(' '.join(['dataset', 'n_lines', 'n_params', 'accuracy', 'precision_macro', 'recall_macro'
+                                    'n_local_models', 'n_lr_models', 'n_points_total', 'n_points_covered', 'n_evaluations', 
+                                    'correct', 'wrong']) + '\n')
+    performanceFile.write(' '.join(['TRAIN', str(metrics_train['n_lines']), str(metrics_train['n_params']),
+                            str(metrics_train['accuracy']),
+                            str(metrics_train['precision_macro']),
+                            str(metrics_train['recall_macro']),
+                            str(metrics_train['n_local_models']),
+                            str(metrics_train['n_lr_models']),
+                            str(metrics_train['n_points_total']),
+                            str(metrics_train['n_points_covered']),
+                            str(metrics_train['n_evaluations']),
+                            str(metrics_train['correct']),
+                            str(metrics_train['wrong'])]) + '\n')
+    performanceFile.write(' '.join(['TEST', str(metrics_test['n_lines']), str(metrics_test['n_params']),
+                           str(metrics_test['accuracy']),
+                           str(metrics_test['precision_macro']),
+                           str(metrics_test['recall_macro']),
+                           str(metrics_test['n_local_models']),
+                           str(metrics_test['n_lr_models']),
+                           str(metrics_test['n_points_total']),
+                           str(metrics_test['n_points_covered']),
+                           str(metrics_test['n_evaluations']),
+                           str(metrics_test['correct']),
+                           str(metrics_test['wrong'])]) + '\n')
+
+
 print("Time after predictions: " + str(end_time))
 print("Time taken for local predictions: " + str(end_time - start_time) + " seconds")
 print("Finished local predictions on grid" + bcolors.ENDC)

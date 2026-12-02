@@ -3,6 +3,7 @@ import math
 import sklearn
 from sklearn.decomposition import PCA
 from sklearn.multiclass import OneVsRestClassifier
+from sklearn import metrics as skmetrics
 
 from lime.lime_tabular import LimeTabularExplainer
 import matplotlib.pyplot as plt
@@ -150,7 +151,7 @@ def local_predict_combined(X_query, sigma=0.5, min_neighbors=3, neighbors_dict=N
 
 def local_predict_improved(X_query, sigma=0.5, min_neighbors=3, neighbors_dict=None, max_sigma=1.0, 
                            predA=None, predB=None, X_aug=None, draw_point_specific = False, xx=None, yy=None, 
-                           color_func=None, lines_to_draw=None, allowed_classes=None):
+                           color_func=None, lines_to_draw=None, allowed_classes=None, explanation_out=None):
     if neighbors_dict is None or predA is None or predB is None or X_aug is None or X_query is None or xx is None or yy is None or color_func is None:
         return None, None
     #sklearn.set_config(enable_metadata_routing=True)
@@ -185,6 +186,9 @@ def local_predict_improved(X_query, sigma=0.5, min_neighbors=3, neighbors_dict=N
             pB = predB[nearest_idx]
             preds.append(pA * 2 + pB)
             confs.append(1.0)
+            if explanation_out is not None:
+                explanation_out[cnt] = {'xq': xq, 'sigma': sigma, 'model': None,
+                                        'const_class': pA * 2 + pB, 'lines': []}
             continue
 
         #print(predA[idx[0]])
@@ -200,6 +204,9 @@ def local_predict_improved(X_query, sigma=0.5, min_neighbors=3, neighbors_dict=N
             pB = predB[nearest_idx]
             preds.append(pA * 2 + pB)
             confs.append(1.0)
+            if explanation_out is not None:
+                explanation_out[cnt] = {'xq': xq, 'sigma': sigma, 'model': None,
+                                        'const_class': pA * 2 + pB, 'lines': []}
             continue
 
         X_local = X_local[mask]
@@ -209,6 +216,9 @@ def local_predict_improved(X_query, sigma=0.5, min_neighbors=3, neighbors_dict=N
         if len(np.unique(y_local)) < 2:
             p = np.bincount(y_local).argmax()
             confidence = 1.0
+            if explanation_out is not None:
+                explanation_out[cnt] = {'xq': xq, 'sigma': sigma, 'model': None,
+                                        'const_class': p, 'lines': []}
         else:
             cnt2 += 1
             #logReg = LogisticRegression(max_iter=2000, class_weight="balanced", solver="liblinear").set_fit_request(sample_weight=True)
@@ -222,13 +232,19 @@ def local_predict_improved(X_query, sigma=0.5, min_neighbors=3, neighbors_dict=N
             models_local.fit(X_local, y_local, logisticregression__sample_weight=w)
             p = models_local.predict([xq])[0]
             print("p: " + str(p))
+            lines = []
             if (draw_point_specific):
                 if (lines_to_draw is not None and len(lines_to_draw) == 1):
                     displayDataForPoint(xq, sigma)
                 #drawlineforpointOneVsRest(models_local, xq, X_local, color_func)
-                extract_multinomial_ranges_universal(models_local, X_local, allowed_classes, pointName=f"Point_{cnt}")
+                lines = extract_multinomial_ranges_universal(models_local, X_local, allowed_classes, pointName=f"Point_{cnt}")
                 drawCircleForSigmaAtPoint(sigma, xq[0], xq[1])
                 #drawPoints(X_local, color_func)
+            elif explanation_out is not None:
+                lines = extract_multinomial_ranges_universal(models_local, X_local, allowed_classes, plot=False)
+            if explanation_out is not None:
+                explanation_out[cnt] = {'xq': xq, 'sigma': sigma, 'model': models_local,
+                                        'const_class': None, 'lines': lines}
             probs = models_local.predict_proba([xq])[0]
             #p = np.argmax(probs)
             confidence = np.max(probs)
@@ -539,11 +555,12 @@ def drawlineforpointOneVsRest(models_local, point, X_local, pred_func):
             print(f"Boundary line between Class {class_names[c1]} and {class_names[c2]} is valid for X1 range: [{min(valid_x1):.2f}, {max(valid_x1):.2f}]")
     plt.legend()
 
-def extract_multinomial_ranges_universal(pipeline_model, X_local, allowed_classes=None, pointName="na"):
+def extract_multinomial_ranges_universal(pipeline_model, X_local, allowed_classes=None, pointName="na", plot=True):
     class_names = {0: "0|0", 1: "0|1", 2: "1|0", 3: "1|1"}
     if allowed_classes is None:
         allowed_classes = [0, 1, 2, 3]
-    
+    lines = []
+
     scaler = pipeline_model.named_steps['standardscaler']
     lr_model = pipeline_model.named_steps['logisticregression']
     
@@ -557,14 +574,14 @@ def extract_multinomial_ranges_universal(pipeline_model, X_local, allowed_classe
     if n_classes == 2:
         c1, c2 = classes[0], classes[1]
         if c1 not in allowed_classes or c2 not in allowed_classes:
-            return
+            return lines
         w_scaled = lr_model.coef_.ravel()
         b_scaled = lr_model.intercept_.ravel()
         w_raw = w_scaled / sigma
         b_raw = b_scaled - np.sum((w_scaled * mu) / sigma)
-        
+
         dw1, dw2, db = w_raw[0], w_raw[1], b_raw[0]
-        
+
         if not np.isclose(dw2, 0):
             k = -dw1 / dw2
             d = -db / dw2
@@ -575,8 +592,12 @@ def extract_multinomial_ranges_universal(pipeline_model, X_local, allowed_classe
             plot_x1 = plot_x1[((k * plot_x1) + d >= x2_min) & ((k * plot_x1) + d <= x2_max)]
             plot_x2 = (k * plot_x1) + d
 
-            print(pointName + ": " + label)
-            plt.plot(plot_x1, plot_x2, linewidth=3, label=label)
+            if len(plot_x1) > 0:
+                lines.append({'classes': (c1, c2), 'k': k, 'd': d,
+                              'x1_range': (plot_x1.min(), plot_x1.max())})
+            if plot:
+                print(pointName + ": " + label)
+                plt.plot(plot_x1, plot_x2, linewidth=3, label=label)
             #print(f"Binary Boundary [{class_names[c1]} vs {class_names[c2]}] spans full X1: [{x1_min:.2f}, {x1_max:.2f}]")
 
     else:
@@ -628,10 +649,15 @@ def extract_multinomial_ranges_universal(pipeline_model, X_local, allowed_classe
                 plot_x1 = np.linspace(start_x1, end_x1, 20)
                 plot_x2 = (k * plot_x1) + d
 
-                print(pointName + ": " + label)
-                plt.plot(plot_x1, plot_x2, linewidth=3, label=label)
+                lines.append({'classes': (c1, c2), 'k': k, 'd': d,
+                              'x1_range': (start_x1, end_x1)})
+                if plot:
+                    print(pointName + ": " + label)
+                    plt.plot(plot_x1, plot_x2, linewidth=3, label=label)
                 #print(f"Boundary [{class_names[c1]} vs {class_names[c2]}] is strictly valid for X1: [{start_x1:.2f}, {end_x1:.2f}]")
-        plt.legend()
+        if plot:
+            plt.legend()
+    return lines
 
 def extract_multinomial_ranges_universal_multimodel(pipeline_model, X_local, allowed_classes=None, models_to_compare=[]):
     class_names = {0: "0|0", 1: "0|1", 2: "1|0", 3: "1|1"}
@@ -1049,3 +1075,51 @@ def plot_local_pca_boundaries(ax, info, y_local, class_names, title, feature_nam
     ax.set_xlim(lo[0], hi[0]); ax.set_ylim(lo[1], hi[1])
     ax.set_title(title)
     ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(1.01, 1))
+
+PARAMS_PER_LINE = 3
+
+def evaluate_local_explanation(explanation, X, y_true):
+    X = np.asarray(X, dtype=float)
+    y_true = np.asarray(y_true).astype(int)
+
+    all_true, all_pred = [], []
+    covered = np.zeros(len(X), dtype=bool)
+    n_lines = 0
+    n_lr_models = 0
+    for entry in explanation.values():
+        n_lines += len(entry['lines'])
+        if entry['model'] is not None:
+            n_lr_models += 1
+        inside = np.linalg.norm(X - np.asarray(entry['xq']), axis=1) <= entry['sigma']
+        if not np.any(inside):
+            continue
+        covered |= inside
+        if entry['model'] is not None:
+            pred = entry['model'].predict(X[inside])
+        else:
+            pred = np.full(inside.sum(), entry['const_class'])
+        all_true.append(y_true[inside])
+        all_pred.append(np.asarray(pred).astype(int))
+
+    if all_true:
+        all_true = np.concatenate(all_true)
+        all_pred = np.concatenate(all_pred)
+    else:
+        all_true = all_pred = np.array([], dtype=int)
+    correct = int(np.sum(all_true == all_pred))
+    wrong = int(len(all_true) - correct)
+    return {
+        'n_evaluations': len(all_true),
+        'n_points_covered': int(covered.sum()),
+        'n_points_total': len(X),
+        'correct': correct,
+        'wrong': wrong,
+        'accuracy': correct / len(all_true) if len(all_true) else float('nan'),
+        'correct_to_wrong': correct / wrong if wrong else float('inf'),
+        'precision_macro': skmetrics.precision_score(all_true, all_pred, average='macro', zero_division=0) if len(all_true) else float('nan'),
+        'recall_macro': skmetrics.recall_score(all_true, all_pred, average='macro', zero_division=0) if len(all_true) else float('nan'),
+        'n_local_models': len(explanation),
+        'n_lr_models': n_lr_models,
+        'n_lines': n_lines,
+        'n_params': n_lines * PARAMS_PER_LINE,
+    }

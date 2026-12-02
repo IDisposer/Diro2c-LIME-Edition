@@ -31,3 +31,14 @@ gdTest = getLimeExplainer.expandDataset(test[['x1', 'x2']].values, 5, 0.5, 34)
 multi custom data generation:
 gdTrain = getLimeExplainer.expandDataset(train[['x1', 'x2']].values, 8, 1, 34)
 gdTest = getLimeExplainer.expandDataset(test[['x1', 'x2']].values, 8, 1, 34)
+
+
+big one in work:
+[619, 625, 759, 755, 845, 982, 
+    523, 658, 747, 792,
+    608, 698, 743,
+    511, 556, 600, 645, 690, 734, 779, 824,
+    822, 777, 731, 686, 641, 596, 550, 505,
+    812, 767, 722,  633, 588, 543, 498],
+[1, 3]
+
