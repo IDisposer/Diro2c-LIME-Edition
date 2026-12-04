@@ -205,8 +205,11 @@ def manipulate_adult_hours_per_week(X):
 
     return man_X
 
-# private
-# preprocessing of adult dataset
+def manipulate_adult_label_by_hours_per_week(X, y):
+    y2 = copy.deepcopy(y)
+    y2[X[:, 10] > 45] = 1
+    return y2
+
 def _preprocess_adult_dataset(datapath, filename):
 
     # 1. Step: read adult csv and mark missing values
@@ -231,8 +234,8 @@ def get_blackboxes_and_testdata_manipulated_dataset(dataset):
     blackbox1 = DecisionTreeClassifier(random_state=0, max_depth=6)
     blackbox1.fit(X1_train, y1_train)
 
-    X2 = manipulate_adult_hours_per_week(X1)
-    y2 = copy.deepcopy(y1)
+    X2 = copy.deepcopy(X1)
+    y2 = manipulate_adult_label_by_hours_per_week(X2, y1)
 
     X2_train, X2_test, y2_train, y2_test = train_test_split(
         X2, y2, test_size=0.2, random_state=0)
@@ -266,7 +269,7 @@ path_data = './data/adult/'
 dataset = _preprocess_adult_dataset(path_data, dataset_name)
 FEATURE_NAMES = [c for c in dataset['df_encoded'].columns if c != dataset['class_name']]
 
-blackbox1, blackbox2, testdata = get_blackboxes_and_testdata_different_maxdepth(dataset)
+blackbox1, blackbox2, testdata = get_blackboxes_and_testdata_manipulated_dataset(dataset)
 
 blackbox1_predictions = blackbox1.predict(testdata)
 blackbox2_predictions = blackbox2.predict(testdata)
@@ -284,14 +287,14 @@ global_sigma = 0.5
 temp_sigma = global_sigma
 neighborsDict = {}
 
-while temp_sigma <= global_sigma * 10:
+while temp_sigma <= global_sigma * 20:
     temp_ngbrs = NearestNeighbors(radius=temp_sigma)
     temp_ngbrs.fit(traindata_X)
     neighborsDict[temp_sigma] = temp_ngbrs
     temp_sigma = math.ceil((temp_sigma + 0.1)* 10) / 10   #avoid floating point precision issues
 
 #do some stuff
-predictions, confidences, models_used = getLimeExplainer.local_predict_moredimensional(testdata_X, sigma=0.5, min_neighbors=20, max_sigma=1.0, 
+predictions, confidences, models_used = getLimeExplainer.local_predict_moredimensional(testdata_X, sigma=0.5, min_neighbors=20, max_sigma=10.0, 
                               neighbors_dict=neighborsDict, X_local=traindata_X, Y_local=traindata_Y)
 
 #check accuracy of predictions
@@ -343,9 +346,10 @@ print(f"Wrong: {total_wrong}")
 print(f"Accuracy: {((total_correct / (total_correct + total_wrong)) * 100):.2f}%")
 print(f"Average Confidence: {np.mean(confidences):.2f}")
 
-PLOT_POINTS = [121, 2781, 16254, 5982]
+PLOT_POINTS = [711, 944, 1110, 1142, 1275, 8785, 2511, 12053]
 CLASS_NAMES = {0: "0|0", 1: "0|1", 2: "1|0", 3: "1|1"}
 OVERVIEW_GRID = (4,4)
+FEATURE_AXIS_X = 'hours-per-week'   # x-axis of the feature plots (the manipulated feature)
 
 for cnt, model_info in models_used.items():
     model = model_info['model']
@@ -360,7 +364,6 @@ for cnt, model_info in models_used.items():
 
 sys.stdout = orig_stdout
 f.close()
-print(f"Results written to docout/sections/localtoglobal/resultsAdult/out_{TIMESTAMP}.txt")
 print("generating plots for selected points...")
 
 for cnt in PLOT_POINTS:
@@ -368,7 +371,8 @@ for cnt in PLOT_POINTS:
         print(f"Point {cnt} not found in models_used, skipping plot.")
         continue
     model_info = models_used[cnt]
-    info = getLimeExplainer.get_local_pca_boundaries(model_info['model'], model_info['x_local'], model_info['x_query'])
+    info = getLimeExplainer.get_local_pca_boundaries(model_info['model'], model_info['x_local'], model_info['x_query'],
+                                                     sigma=model_info['sigma'])
     fig, ax = plt.subplots(figsize=(9, 6))
     getLimeExplainer.plot_local_pca_boundaries(ax, 
                                                info, 
@@ -379,4 +383,18 @@ for cnt in PLOT_POINTS:
                                                blackboxes=(blackbox1, blackbox2))
     fig.savefig(f'docout/sections/localtoglobal/resultsAdult/pca_plot_point_{cnt}_at_{TIMESTAMP}.png', dpi=150, bbox_inches="tight")
     plt.close(fig)
-print(f"Plots saved to docout/sections/localtoglobal/resultsAdult/pca_plot_point_<cnt>_at_{TIMESTAMP}.png")
+
+    x_axis = FEATURE_NAMES.index(FEATURE_AXIS_X)
+    y_axis = getLimeExplainer.strongest_features(model_info['model'], exclude=(x_axis,))[0]
+    info = getLimeExplainer.get_local_pca_boundaries(model_info['model'], model_info['x_local'], model_info['x_query'],
+                                                     sigma=model_info['sigma'], axes=(x_axis, y_axis))
+    fig, ax = plt.subplots(figsize=(9, 6))
+    getLimeExplainer.plot_local_pca_boundaries(ax,
+                                               info,
+                                               model_info['y_local'],
+                                               CLASS_NAMES,
+                                               f"Local Boundaries for Point {cnt}: {FEATURE_AXIS_X} vs {FEATURE_NAMES[y_axis]}",
+                                               feature_names=FEATURE_NAMES,
+                                               blackboxes=(blackbox1, blackbox2))
+    fig.savefig(f'docout/sections/localtoglobal/resultsAdult/feature_plot_point_{cnt}_at_{TIMESTAMP}.png', dpi=150, bbox_inches="tight")
+    plt.close(fig)

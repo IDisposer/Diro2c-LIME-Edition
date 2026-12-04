@@ -410,7 +410,8 @@ def local_predict_moredimensional(X_query, sigma=0.5, min_neighbors=3, neighbors
                 LogisticRegression(max_iter=2000, class_weight="balanced")
             )
             models_local.fit(x_local, y_local, logisticregression__sample_weight=w)
-            models_used[cnt] = {'model': models_local, 'x_local': x_local, 'x_query': xq, 'y_local': y_local}
+            models_used[cnt] = {'model': models_local, 'x_local': x_local, 'x_query': xq, 'y_local': y_local,
+                                'sigma': sigma}
             p = models_local.predict([xq])[0]
             print("p: " + str(p))
             probs = models_local.predict_proba([xq])[0]
@@ -968,20 +969,37 @@ def expandDataset(data, m, scale=0.1, seed=None):
     combined_clusters = np.concatenate([original_points_expanded, synthetic_points], axis=1)
     return combined_clusters.reshape(-1, dimensions)
 
-def get_local_pca_boundaries(pipeline_model, x_local, x_query, allowed_classes=None):
+BBOX_PADDING = 0.15
+
+def get_local_pca_boundaries(pipeline_model, x_local, x_query, allowed_classes=None, sigma=None, axes=None):
     if allowed_classes is None:
         allowed_classes = [0, 1, 2, 3]
 
     scaler = pipeline_model.named_steps['standardscaler']
     lr_model = pipeline_model.named_steps['logisticregression']
 
-    scaled_x = scaler.transform(np.asarray(x_query).reshape(1, -1))[0]
+    x_query = np.asarray(x_query, dtype=float)
+    x_local = np.asarray(x_local, dtype=float)
+    scaled_x = scaler.transform(x_query.reshape(1, -1))[0]
     scaled_x_local = scaler.transform(x_local)
-    pca = PCA(n_components=2).fit(scaled_x_local)
-    V = pca.components_
+    n_features = len(scaled_x)
 
-    z_local = pca.transform(scaled_x_local)
-    z_query = pca.transform(scaled_x.reshape(1, -1))[0]
+    if axes is None:
+        pca = PCA(n_components=2).fit(scaled_x_local)
+        V = pca.components_
+        P = V / scaler.scale_
+        z_local = pca.transform(scaled_x_local)
+        z_query = pca.transform(scaled_x.reshape(1, -1))[0]
+    else:
+        pca = None
+        axes = tuple(int(a) for a in axes)
+        V = np.zeros((2, n_features))
+        P = np.zeros((2, n_features))
+        for k, f in enumerate(axes):
+            V[k, f] = 1.0 / scaler.scale_[f]
+            P[k, f] = 1.0
+        z_local = x_local[:, axes]
+        z_query = x_query[list(axes)]
 
     W, b = lr_model.coef_, lr_model.intercept_
     if W.shape[0] == 1:
@@ -1011,12 +1029,23 @@ def get_local_pca_boundaries(pipeline_model, x_local, x_query, allowed_classes=N
                               'k': -da[0] / da[1],
                               'd': -dc / da[1]}
 
-    bbox = (z_local.min(axis=0), z_local.max(axis=0))
-    # TODO step 5: clip each line to where c1/c2 tie for the max score, inside bbox
+    neighborhood_outline = None
+    if sigma is not None:
+        evals, evecs = np.linalg.eigh(P @ P.T)
+        t = np.linspace(0, 2 * np.pi, 300)
+        unit_circle = np.vstack([np.cos(t), np.sin(t)])
+        neighborhood_outline = z_query + (sigma * (evecs * np.sqrt(evals)) @ unit_circle).T
+
+    pts = np.vstack([z_local, z_query] + ([neighborhood_outline] if neighborhood_outline is not None else []))
+    lo = pts.min(axis=0)
+    hi = pts.max(axis=0)
+    pad = BBOX_PADDING * np.maximum(hi - lo, 1e-9)
+    bbox = (lo - pad, hi + pad)
 
     return {'pca': pca, 'z_local': z_local, 'z_query': z_query, 'scores': scores,
             'classes': classes, 'segments': segments, 'bbox': bbox,
-            'scaled_x': scaled_x, 'V': V, 'scaler': scaler}
+            'scaled_x': scaled_x, 'V': V, 'scaler': scaler,
+            'sigma': sigma, 'neighborhood_outline': neighborhood_outline, 'axes': axes}
 
 def pc_label(pca, k, feature_names, top=2):
     comp = pca.components_[k]
@@ -1028,7 +1057,11 @@ def pc_label(pca, k, feature_names, top=2):
 CLASS_COLORS = {0: "#2a78d6", 1: "#eb6834", 2: "#1baf7a", 3: "#eda100"}
 
 def plot_local_pca_boundaries(ax, info, y_local, class_names, title, feature_names=None, blackboxes=None):
-    if feature_names is not None:
+    if info.get('axes') is not None:
+        names = [feature_names[f] if feature_names is not None else f"x{f}" for f in info['axes']]
+        ax.set_xlabel(names[0])
+        ax.set_ylabel(names[1])
+    elif feature_names is not None:
         ax.set_xlabel(pc_label(info['pca'], 0, feature_names), fontsize=8)
         ax.set_ylabel(pc_label(info['pca'], 1, feature_names), fontsize=8)
     else:
@@ -1045,6 +1078,11 @@ def plot_local_pca_boundaries(ax, info, y_local, class_names, title, feature_nam
         ax.scatter(z_local[m, 0], z_local[m, 1], s=15, c=CLASS_COLORS[c], label=class_names[c])
     ax.scatter(z_query[0], z_query[1], marker="*", s=200, c="black", label="query")
 
+    outline = info.get('neighborhood_outline')
+    if outline is not None:
+        ax.plot(outline[:, 0], outline[:, 1], color='gray', ls='--', lw=1,
+                label=f"sampled area (r = {info['sigma']})")
+
     z1 = np.array([lo[0], hi[0]])
     for (c1, c2), seg in info['segments'].items():
         if seg is None:
@@ -1055,8 +1093,6 @@ def plot_local_pca_boundaries(ax, info, y_local, class_names, title, feature_nam
         else:
             ax.plot(z1, seg['k'] * z1 + seg['d'],
                     label=f"{lab}: z2 = {seg['k']:.2f}·z1 + {seg['d']:.2f}")
-
-
 
     if blackboxes is not None:
         g1, g2 = np.meshgrid(np.linspace(lo[0], hi[0], 300), np.linspace(lo[1], hi[1], 300))
@@ -1071,10 +1107,20 @@ def plot_local_pca_boundaries(ax, info, y_local, class_names, title, feature_nam
         ax.plot([], [], color='black', ls='dotted', label='Decision Boundary $M_A$')
         ax.plot([], [], color='black', ls='solid', label='Decision Boundary $M_B$')
 
-    evr = info['pca'].explained_variance_ratio_
     ax.set_xlim(lo[0], hi[0]); ax.set_ylim(lo[1], hi[1])
     ax.set_title(title)
     ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(1.01, 1))
+
+def strongest_features(pipeline_model, exclude=(), top=1):
+    lr = pipeline_model.named_steps['logisticregression']
+    W = lr.coef_
+    if W.shape[0] == 1:
+        W = np.vstack([np.zeros_like(W[0]), W[0]])
+    strength = np.zeros(W.shape[1])
+    for i, j in combinations(range(W.shape[0]), 2):
+        strength = np.maximum(strength, np.abs(W[i] - W[j]))
+    order = [f for f in np.argsort(strength)[::-1] if f not in exclude]
+    return order[:top]
 
 PARAMS_PER_LINE = 3
 
